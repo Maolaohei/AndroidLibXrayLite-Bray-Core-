@@ -100,7 +100,9 @@ jobs:
         if: steps.compare.outputs.should_build == 'true'
         run: |
           set -euo pipefail
-          go mod edit -replace github.com/xtls/xray-core=github.com/Maolaohei/Bray-Core@${{ steps.bray.outputs.sha }}
+          BRAY_VERSION=$(go list -m -f '{{.Version}}' github.com/Maolaohei/Bray-Core@${{ steps.bray.outputs.sha }})
+          echo "Bray-Core Go version: $BRAY_VERSION"
+          go mod edit -replace github.com/xtls/xray-core=github.com/Maolaohei/Bray-Core@$BRAY_VERSION
           GO_VERSION=$(curl -fsSL "https://raw.githubusercontent.com/Maolaohei/Bray-Core/${{ steps.bray.outputs.tag }}/go.mod" | awk '/^go / {print $2; exit}')
           if [ -n "$GO_VERSION" ]; then
             go mod edit -go="$GO_VERSION"
