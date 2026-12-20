@@ -1,9 +1,10 @@
-name: Build
+name: Build libv2ray for Bray-Core
 
 on:
   workflow_dispatch:
     inputs:
       release_tag:
+        description: 'Release tag to publish (default: bray-<Bray-Core release tag>); setting it forces a build'
         required: false
         type: string
   pull_request:
@@ -12,91 +13,158 @@ on:
   push:
     branches:
       - main
+  schedule:
+    # Check the latest Bray-Core release every Monday (18:00 UTC) and build only if it is new.
+    - cron: '0 18 * * 1'
+
+permissions:
+  contents: write
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    # ========== 新增：授予写入权限 ==========
-    permissions:
-      contents: write
 
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
 
-    - name: Checkout repository
-      uses: actions/checkout@v6
-      
-    - name: Setup Golang
-      uses: actions/setup-go@v6
-      with:
-        go-version-file: 'go.mod'
+      - name: Resolve latest Bray-Core release
+        id: bray
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG=$(gh api repos/Maolaohei/Bray-Core/releases/latest --jq '.tag_name')
+          if [ -z "$TAG" ] || [ "$TAG" = "null" ]; then
+            echo "::error::Could not resolve the latest Bray-Core release"
+            exit 1
+          fi
 
-    # 获取最新 Bray-Core release 对应的 commit hash
-    - name: Get latest Bray-Core release commit
-      id: bray_latest
-      run: |
-        TAG=$(curl -s https://api.github.com/repos/Maolaohei/Bray-Core/releases/latest | jq -r .tag_name)
-        COMMIT=$(curl -s https://api.github.com/repos/Maolaohei/Bray-Core/git/ref/tags/$TAG | jq -r .object.sha)
-        echo "commit=$COMMIT" >> $GITHUB_OUTPUT
-        echo "Latest tag: $TAG, commit: $COMMIT"
+          REF=$(gh api "repos/Maolaohei/Bray-Core/git/ref/tags/$TAG")
+          SHA=$(echo "$REF" | jq -r '.object.sha')
+          TYPE=$(echo "$REF" | jq -r '.object.type')
+          if [ "$TYPE" = "tag" ]; then
+            SHA=$(gh api "repos/Maolaohei/Bray-Core/git/tags/$SHA" --jq '.object.sha')
+          fi
+          if [ -z "$SHA" ] || [ "$SHA" = "null" ]; then
+            echo "::error::Could not resolve the commit for Bray-Core $TAG"
+            exit 1
+          fi
 
-    # 修复模块路径不匹配的问题
-    - name: Fix module paths and replace with fork
-      run: |
-        # 1. 将所有源代码中的 import 路径从 Bray-Core 改为 xray-core
-        find . -name "*.go" -type f -exec sed -i 's|github.com/Maolaohei/Bray-Core|github.com/xtls/xray-core|g' {} \;
-        
-        # 2. 删除 go.mod 中旧的 require 行
-        go mod edit -droprequire github.com/Maolaohei/Bray-Core || true
-        
-        # 3. 添加 replace 指令，将 xray-core 指向 Bray-Core 的最新 commit
-        go mod edit -replace github.com/xtls/xray-core=github.com/Maolaohei/Bray-Core@${{ steps.bray_latest.outputs.commit }}
-        
-        # 4. 清理缓存并重新整理依赖
-        go clean -modcache
-        GOSUMDB=off go mod tidy
+          RELEASE_TAG="${{ github.event.inputs.release_tag }}"
+          if [ -z "$RELEASE_TAG" ]; then
+            RELEASE_TAG="bray-$TAG"
+          fi
 
-    - name: Install gomobile
-      run: |
-        go install golang.org/x/mobile/cmd/gomobile@latest
-        export PATH=$PATH:~/go/bin
-        
-    - name: Setup Android SDK
-      uses: android-actions/setup-android@v4
-      with:
-        log-accepted-android-sdk-licenses: false
-        cmdline-tools-version: '14742923'
-        packages: 'platforms;android-37.0 build-tools;37.0.0 platform-tools'
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "Latest Bray-Core release: $TAG ($SHA); libv2ray release tag: $RELEASE_TAG"
+          {
+            echo "### libv2ray build"
+            echo ""
+            echo "- Bray-Core release: \`$TAG\`"
+            echo "- Bray-Core commit: \`$SHA\`"
+            echo "- libv2ray release tag: \`$RELEASE_TAG\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
-    - name: Install NDK
-      run: |
-        echo "y" | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager \
-          --channel=0 \
-          --install "ndk;29.0.14206865"
-        echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> $GITHUB_ENV
+      - name: Compare with latest libv2ray release
+        id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.bray.outputs.release_tag }}"
+          if [ "${{ github.event_name }}" = "pull_request" ] || [ -n "${{ github.event.inputs.release_tag }}" ]; then
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            echo "Building $TAG (pull request or manual release_tag)."
+          elif gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+            echo "Bray-Core ${{ steps.bray.outputs.tag }} already has libv2ray release $TAG; skipping build and release."
+          else
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            echo "No libv2ray release $TAG exists for Bray-Core ${{ steps.bray.outputs.tag }}; building $TAG."
+          fi
 
-    - name: Build
-      run: |
-         mkdir -p assets data
-         bash gen_assets.sh download
-         cp -v data/*.dat assets/
-         gomobile init
-         GOSUMDB=off go mod tidy
-         gomobile bind -v -androidapi 24 -trimpath -ldflags='-s -w -buildid= -checklinkname=0' ./
- 
-    - name: Upload build artifacts
-      if: github.event.inputs.release_tag == ''
-      uses: actions/upload-artifact@v7
-      with:
-        name: libv2ray
-        path: |
-          ${{ github.workspace }}/libv2ray*r
+      - name: Skip when Bray-Core is unchanged
+        if: steps.compare.outputs.should_build != 'true'
+        run: echo "No new Bray-Core release; skipping build and release."
 
-    - name: Upload AndroidLibXrayLite to release
-      if: github.event.inputs.release_tag != ''
-      uses: svenstaro/upload-release-action@v2
-      with:
-        repo_token: ${{ secrets.GITHUB_TOKEN }}   # 明确使用 GITHUB_TOKEN
-        file: ./libv2ray*r
-        tag: ${{ github.event.inputs.release_tag }}
-        file_glob: true
-        overwrite: true                            # 如果 tag 已存在则覆盖
+      - name: Setup Golang
+        if: steps.compare.outputs.should_build == 'true'
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Point go.mod at latest Bray-Core
+        if: steps.compare.outputs.should_build == 'true'
+        run: |
+          set -euo pipefail
+          go mod edit -replace github.com/xtls/xray-core=github.com/Maolaohei/Bray-Core@${{ steps.bray.outputs.sha }}
+          GO_VERSION=$(curl -fsSL "https://raw.githubusercontent.com/Maolaohei/Bray-Core/${{ steps.bray.outputs.tag }}/go.mod" | awk '/^go / {print $2; exit}')
+          if [ -n "$GO_VERSION" ]; then
+            go mod edit -go="$GO_VERSION"
+          fi
+          go mod tidy -v
+          git diff -- go.mod go.sum | head -200
+
+      - name: Install gomobile
+        if: steps.compare.outputs.should_build == 'true'
+        run: |
+          MOBILE_VERSION=$(go list -m -f '{{.Version}}' golang.org/x/mobile)
+          go install "golang.org/x/mobile/cmd/gomobile@$MOBILE_VERSION"
+          go install "golang.org/x/mobile/cmd/gobind@$MOBILE_VERSION"
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Setup Android SDK
+        if: steps.compare.outputs.should_build == 'true'
+        uses: android-actions/setup-android@v4
+        with:
+          log-accepted-android-sdk-licenses: false
+          cmdline-tools-version: '14742923'
+          packages: 'platforms;android-37.0 build-tools;37.0.0 platform-tools'
+
+      - name: Install NDK
+        if: steps.compare.outputs.should_build == 'true'
+        run: |
+          echo "y" | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager \
+            --channel=0 \
+            --install "ndk;30.0.16248370"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/30.0.16248370" >> $GITHUB_ENV
+
+      - name: Build libv2ray.aar
+        if: steps.compare.outputs.should_build == 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p assets data
+          bash gen_assets.sh download
+          cp -v data/*.dat assets/
+          gomobile init
+          go mod tidy
+          gomobile bind -v -androidapi 24 -target=android -bootclasspath "$ANDROID_HOME/platforms/android-37.0/android.jar" -trimpath -ldflags='-s -w -buildid= -checklinkname=0' -o libv2ray.aar ./.
+          ls -lh libv2ray.aar libv2ray-sources.jar
+
+      - name: Upload build artifacts
+        if: steps.compare.outputs.should_build == 'true' && (github.event_name == 'pull_request' || github.event.inputs.release_tag == '')
+        uses: actions/upload-artifact@v7
+        with:
+          name: libv2ray
+          path: |
+            libv2ray.aar
+            libv2ray-sources.jar
+
+      - name: Publish libv2ray release
+        if: steps.compare.outputs.should_build == 'true' && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.bray.outputs.release_tag }}"
+          TITLE="libv2ray for Bray-Core ${{ steps.bray.outputs.tag }}"
+          NOTES=$(printf 'Built from Bray-Core %s (%s).' "${{ steps.bray.outputs.tag }}" "${{ steps.bray.outputs.sha }}")
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" libv2ray.aar libv2ray-sources.jar --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --latest
+          else
+            gh release create "$TAG" libv2ray.aar libv2ray-sources.jar --title "$TITLE" --notes "$NOTES" --latest
+          fi

@@ -16,12 +16,12 @@ import (
 	"time"
 
 	coreapplog "github.com/xtls/xray-core/app/log"
+	corestats "github.com/xtls/xray-core/app/stats"
 	corecommlog "github.com/xtls/xray-core/common/log"
 	corenet "github.com/xtls/xray-core/common/net"
 	corefilesystem "github.com/xtls/xray-core/common/platform/filesystem"
 	"github.com/xtls/xray-core/common/serial"
 	core "github.com/xtls/xray-core/core"
-	corestats "github.com/xtls/xray-core/features/stats"
 	coreserial "github.com/xtls/xray-core/infra/conf/serial"
 	_ "github.com/xtls/xray-core/main/distro/all"
 	browser_dialer "github.com/xtls/xray-core/transport/internet/browser_dialer"
@@ -41,7 +41,7 @@ const (
 // CoreController represents a controller for managing Xray core instance lifecycle
 type CoreController struct {
 	CallbackHandler CoreCallbackHandler
-	statsManager    corestats.Manager
+	statsManager    *corestats.Instance
 	coreMutex       sync.Mutex
 	coreInstance    *core.Instance
 	IsRunning       bool
@@ -96,13 +96,8 @@ func InitCoreEnv(envPath string, key string) {
 // Sets up the console log handler and associates it with the provided callback handler
 func NewCoreController(s CoreCallbackHandler) *CoreController {
 	// Register custom logger
-	if err := coreapplog.RegisterHandlerCreator(
-		coreapplog.LogType_Console,
-		func(lt coreapplog.LogType, options coreapplog.HandlerCreatorOptions) (corecommlog.Handler, error) {
-			return corecommlog.NewLogger(createStdoutLogWriter()), nil
-		},
-	); err != nil {
-		log.Printf("Failed to register log handler: %v", err)
+	coreapplog.HandlerCreators[coreapplog.LogType_Console] = func(lt coreapplog.LogType, options coreapplog.HandlerCreatorOptions) (corecommlog.Handler, error) {
+		return corecommlog.NewLogger(createStdoutLogWriter()), nil
 	}
 
 	return &CoreController{
@@ -242,6 +237,14 @@ func ReconcileBrowserDialer(dialerAddr string) {
 	browser_dialer.Reload()
 }
 
+// NotifyNetworkChanged tells the core that the host network has changed.
+// Mobile embeddings should call it from their ConnectivityManager.NetworkCallback
+// so pooled XHTTP connections, DNS state and multiplex workers from the old
+// network are discarded before the next dial.
+func NotifyNetworkChanged() {
+	core.NotifyNetworkChanged()
+}
+
 // doShutdown shuts down the Xray instance and cleans up resources
 func (x *CoreController) doShutdown() {
 	if x.coreInstance != nil {
@@ -266,7 +269,7 @@ func (x *CoreController) doStartLoop(configContent string) error {
 	if err != nil {
 		return fmt.Errorf("core init failed: %w", err)
 	}
-	x.statsManager = x.coreInstance.GetFeature(corestats.ManagerType()).(corestats.Manager)
+	x.statsManager = x.coreInstance.Stats
 
 	log.Println("starting core...")
 	x.IsRunning = true
