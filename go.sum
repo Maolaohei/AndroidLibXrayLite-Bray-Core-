@@ -1,5 +1,5 @@
-github.com/Maolaohei/Bray-Core v0.0.0-20261220213437-ed1d37bf704a h1:CuaKlXpUdfGLTlhj7GYniYFmyfJiFJHlngzMBKxKTnA=
-github.com/Maolaohei/Bray-Core v0.0.0-20261220213437-ed1d37bf704a/go.mod h1:+eKtkFfWZ/Wm+p67RIAnOn6ZSaH16hmqK06HlwrWTfA=
+github.com/Maolaohei/Bray-Core v0.0.0-20261223171225-f3d18cd30ea6 h1:4hDmc9IzCjF0ju0f8rmuj+Pbhpq5/7ZidN64Bu8yzJM=
+github.com/Maolaohei/Bray-Core v0.0.0-20261223171225-f3d18cd30ea6/go.mod h1:+eKtkFfWZ/Wm+p67RIAnOn6ZSaH16hmqK06HlwrWTfA=
 github.com/apernet/quic-go v0.65.1-0.20261109005002-2895f039137a h1:uCIlOCbXUtBkFk47HxIkQieCkV+zKv5VCDawLtj3Pkc=
 github.com/apernet/quic-go v0.65.1-0.20261109005002-2895f039137a/go.mod h1:J7UZVOMF2M1LiE3iiUZWPuy8YCPAcLJOwVURrfJCvc0=
 github.com/chzyer/logex v1.1.10/go.mod h1:+Ywpsq7O8HXn0nuIou7OrIPyXbp3wmkHB+jjWRnGsAI=
